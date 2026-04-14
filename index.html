@@ -3,12 +3,16 @@
 <head>
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>💰 KEUANGAN KELUARGA</title>
+  <title>💰 KEUANGAN KELUARGA (Firebase Sync)</title>
   <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
   <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  
+  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-database-compat.js"></script>
+
   <style>
     body { margin: 0; background: #f9fafb; }
     ::-webkit-scrollbar { height: 4px; width: 4px; }
@@ -20,6 +24,21 @@
   <div id="root"></div>
 
   <script type="text/babel">
+    // --- KONFIGURASI FIREBASE ---
+    // GANTI seluruh isi di bawah ini dengan yang Anda salin dari Firebase Console!
+    const firebaseConfig = {
+      apiKey: "AIzaSyCGu27iPkpJ5_l0-_vaxUy1EpCofLzT1yg",
+  authDomain: "keuangan-keluarga-bfedc.firebaseapp.com",
+  projectId: "keuangan-keluarga-bfedc",
+  storageBucket: "keuangan-keluarga-bfedc.firebasestorage.app",
+  messagingSenderId: "1089257207734",
+  appId: "1:1089257207734:web:60d64302720dff0b703317"
+    };
+
+    // Inisialisasi Firebase
+    firebase.initializeApp(firebaseConfig);
+    const db = firebase.database();
+
     const { useState, useEffect, useMemo } = React;
 
     const EXPENSE_CATS = [
@@ -56,12 +75,8 @@
 
     function App() {
       const isMobile = useIsMobile();
-      const [entries, setEntries] = useState(() => {
-        try { const s = localStorage.getItem("fftracker_v3"); return s?JSON.parse(s):[]; } catch { return []; }
-      });
-      const [estimates, setEstimates] = useState(() => {
-        try { const s = localStorage.getItem("fftracker_est"); return s?JSON.parse(s):DEFAULT_ESTIMATES; } catch { return DEFAULT_ESTIMATES; }
-      });
+      const [entries, setEntries] = useState([]);
+      const [estimates, setEstimates] = useState(DEFAULT_ESTIMATES);
       const [form, setForm] = useState(EMPTY_FORM);
       const [editId, setEditId] = useState(null);
       const [showForm, setShowForm] = useState(false);
@@ -69,12 +84,34 @@
       const [filterCat, setFilterCat] = useState("Semua");
       const [activeTab, setActiveTab] = useState("main");
       const [editingEst, setEditingEst] = useState(null);
-      const [nextId, setNextId] = useState(() => {
-        try { const s = localStorage.getItem("fftracker_v3"); const d=s?JSON.parse(s):[]; return d.length>0?Math.max(...d.map(e=>e.id))+1:1; } catch { return 1; }
-      });
+      const [isLoading, setIsLoading] = useState(true);
 
-      useEffect(()=>{ try{localStorage.setItem("fftracker_v3",JSON.stringify(entries));}catch{} },[entries]);
-      useEffect(()=>{ try{localStorage.setItem("fftracker_est",JSON.stringify(estimates));}catch{} },[estimates]);
+      // Sinkronisasi data dari Firebase secara Real-time
+      useEffect(() => {
+        const entriesRef = db.ref("entries");
+        const estimatesRef = db.ref("estimates");
+
+        entriesRef.on("value", (snapshot) => {
+          const val = snapshot.val();
+          if (val) {
+            const list = Object.keys(val).map(key => ({ ...val[key], firebaseId: key }));
+            setEntries(list);
+          } else {
+            setEntries([]);
+          }
+          setIsLoading(false);
+        });
+
+        estimatesRef.on("value", (snapshot) => {
+          const val = snapshot.val();
+          if (val) setEstimates(val);
+        });
+
+        return () => {
+          entriesRef.off();
+          estimatesRef.off();
+        };
+      }, []);
 
       const sorted = useMemo(()=>[...entries].sort((a,b)=>a.date.localeCompare(b.date)),[entries]);
       const filtered = useMemo(()=>sorted.filter(e=>(filterPIC==="Semua"||e.pic===filterPIC)&&(filterCat==="Semua"||e.category===filterCat)),[sorted,filterPIC,filterCat]);
@@ -96,10 +133,28 @@
       const catTotals = useMemo(()=>{ const m={}; entries.filter(e=>e.type==="expense").forEach(e=>{m[e.category]=(m[e.category]||0)+e.amount;}); return m; },[entries]);
 
       const handleCatChange=(cat)=>{ const type=getTypeFromCat(cat); const pic=cat==="Pindah Ke Suami"?"Suami":cat==="Pindah Ke Istri"?"Istri":form.pic; setForm(f=>({...f,category:cat,type,pic})); };
-      const handleSave=()=>{ if(!form.date||!form.desc||!form.amount)return alert("Isi tanggal, deskripsi, dan nominal!"); const entry={...form,amount:toNum(form.amount),type:getTypeFromCat(form.category)}; if(editId!==null){setEntries(prev=>prev.map(e=>e.id===editId?{...entry,id:editId}:e));setEditId(null);}else{setEntries(prev=>[...prev,{...entry,id:nextId}]);setNextId(n=>n+1);} setForm(EMPTY_FORM);setShowForm(false); };
-      const handleEdit=(e)=>{setForm({...e,amount:String(e.amount)});setEditId(e.id);setShowForm(true);setActiveTab("main");};
-      const handleDelete=(id)=>{if(confirm("Hapus entri ini?"))setEntries(prev=>prev.filter(e=>e.id!==id));};
-      const clearAll=()=>{if(confirm("Hapus semua data?")){setEntries([]);setNextId(1);}};
+      
+      const handleSave=()=>{ 
+        if(!form.date||!form.desc||!form.amount)return alert("Isi tanggal, deskripsi, dan nominal!"); 
+        const entry={...form,amount:toNum(form.amount),type:getTypeFromCat(form.category), id: Date.now()}; 
+        
+        if(editId!==null){
+          db.ref("entries/" + editId).update(entry);
+          setEditId(null);
+        } else {
+          db.ref("entries").push(entry);
+        } 
+        setForm(EMPTY_FORM);setShowForm(false); 
+      };
+
+      const handleEdit=(e)=>{setForm({...e,amount:String(e.amount)});setEditId(e.firebaseId);setShowForm(true);setActiveTab("main");};
+      const handleDelete=(id)=>{if(confirm("Hapus entri ini?")) db.ref("entries/" + id).remove();};
+      const clearAll=()=>{if(confirm("Hapus semua data secara permanen?")){ db.ref("entries").remove(); }};
+
+      const updateEstimate=(cat, val)=>{
+        db.ref("estimates/" + cat).set(toNum(val));
+        setEditingEst(null);
+      };
 
       const exportCSV=()=>{
         if(!entries.length)return alert("Belum ada data.");
@@ -183,7 +238,7 @@
             {showEdit&&(
               <div className="flex gap-2 mt-2 pt-2 border-t border-gray-100">
                 <button onClick={()=>handleEdit(e)} className="flex-1 py-1.5 rounded-lg bg-blue-50 text-blue-600 text-xs font-semibold hover:bg-blue-100">✏️ Edit</button>
-                <button onClick={()=>handleDelete(e.id)} className="flex-1 py-1.5 rounded-lg bg-red-50 text-red-500 text-xs font-semibold hover:bg-red-100">🗑 Hapus</button>
+                <button onClick={()=>handleDelete(e.firebaseId)} className="flex-1 py-1.5 rounded-lg bg-red-50 text-red-500 text-xs font-semibold hover:bg-red-100">🗑 Hapus</button>
               </div>
             )}
           </div>
@@ -204,13 +259,18 @@
 
       const tabs=[{id:"main",l:"📋 Utama"},{id:"suami",l:"👨 Suami"},{id:"istri",l:"👩 Istri"},{id:"summary",l:"📊 Ringkasan"}];
 
+      if (isLoading) return <div className="min-h-screen flex items-center justify-center text-gray-500 font-bold">Memuat Data Keuangan...</div>;
+
       return (
         <div className="min-h-screen bg-gray-50" style={{fontFamily:"system-ui,sans-serif"}}>
           {/* HEADER */}
           <div className="bg-white border-b shadow-sm sticky top-0 z-20">
             <div className="max-w-screen-2xl mx-auto px-3 py-2">
               <div className="flex items-center justify-between gap-2 mb-2">
-                <span className="text-base font-bold text-gray-800">💰 KEUANGAN KELUARGA</span>
+                <div className="flex flex-col">
+                  <span className="text-base font-bold text-gray-800">💰 KEUANGAN KELUARGA</span>
+                  <span className="text-[10px] text-green-600 font-bold">☁️ CLOUD SYNC ACTIVE</span>
+                </div>
                 <div className="flex gap-1.5">
                   <button onClick={()=>{setForm(EMPTY_FORM);setEditId(null);setShowForm(s=>!s);}} className="bg-green-600 text-white px-3 py-1.5 rounded-lg text-xs font-bold hover:bg-green-700">{showForm?"✕":"＋ Tambah"}</button>
                   <button onClick={exportXLSX} className="bg-emerald-600 text-white px-2.5 py-1.5 rounded-lg text-xs font-bold hover:bg-emerald-700">⬇ XLS</button>
@@ -352,7 +412,7 @@
                                     <td className={tdCls+" text-center"}>
                                       <div className="flex gap-1 justify-center">
                                         <button onClick={()=>handleEdit(e)} className="text-blue-500 hover:text-blue-700">✏️</button>
-                                        <button onClick={()=>handleDelete(e.id)} className="text-red-400 hover:text-red-600">🗑</button>
+                                        <button onClick={()=>handleDelete(e.firebaseId)} className="text-red-400 hover:text-red-600">🗑</button>
                                       </div>
                                     </td>
                                   </tr>
@@ -527,8 +587,8 @@
                                   <span className={real>0?"text-red-600 font-semibold":"text-gray-400"}>Realisasi: {real>0?fmt(real):"–"}</span>
                                 </div>
                                 {editingEst===cat&&<input type="number" autoFocus defaultValue={est}
-                                  onBlur={e=>{setEstimates(p=>({...p,[cat]:toNum(e.target.value)}));setEditingEst(null);}}
-                                  onKeyDown={e=>{if(e.key==="Enter"){setEstimates(p=>({...p,[cat]:toNum(e.target.value)}));setEditingEst(null);}}}
+                                  onBlur={e=>updateEstimate(cat, e.target.value)}
+                                  onKeyDown={e=>{if(e.key==="Enter"){updateEstimate(cat, e.target.value);}}}
                                   className="mt-2 w-full border border-blue-400 rounded-lg px-3 py-1.5 text-sm focus:outline-none"/>}
                                 {over&&<div className="text-red-500 text-xs mt-1">⚠️ Over {(pct-100).toFixed(0)}% dari estimasi!</div>}
                               </div>
@@ -562,8 +622,8 @@
                                     <td className={tdCls+" text-right"}>
                                       {editingEst===cat
                                         ?<input type="number" autoFocus defaultValue={est}
-                                            onBlur={e=>{setEstimates(p=>({...p,[cat]:toNum(e.target.value)}));setEditingEst(null);}}
-                                            onKeyDown={e=>{if(e.key==="Enter"){setEstimates(p=>({...p,[cat]:toNum(e.target.value)}));setEditingEst(null);}}}
+                                            onBlur={e=>updateEstimate(cat, e.target.value)}
+                                            onKeyDown={e=>{if(e.key==="Enter"){updateEstimate(cat, e.target.value);}}}
                                             className="w-28 border border-blue-400 rounded px-1 py-0.5 text-xs text-right focus:outline-none"/>
                                         :<button onClick={()=>setEditingEst(cat)} className="text-gray-600 hover:text-blue-600 hover:underline font-medium">{fmt(est)}</button>
                                       }
